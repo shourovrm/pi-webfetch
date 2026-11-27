@@ -10,6 +10,16 @@ const USER_AGENT =
 const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_RESPONSE_SIZE = 5 * 1024 * 1024;
 const MAX_PDF_SIZE = 20 * 1024 * 1024;
+const CHARS_PER_TOKEN = 4;
+
+// A page bigger than the room left in the model's context fails the whole
+// run, so a page is trimmed to half of that free room. Models with a large
+// window keep whole pages; nothing is trimmed when usage is unknown.
+function maxContentChars(usage: { tokens: number | null; contextWindow: number } | undefined): number {
+	if (!usage) return Infinity;
+	const freeTokens = usage.contextWindow - (usage.tokens ?? 0);
+	return Math.max(0, Math.floor(freeTokens / 2)) * CHARS_PER_TOKEN;
+}
 const MIN_USEFUL_CONTENT = 500;
 const JINA_READER_BASE = "https://r.jina.ai/";
 const JINA_TIMEOUT_MS = 30000;
@@ -557,7 +567,7 @@ export default function (pi: ExtensionAPI) {
 			url: Type.String({ description: "URL to fetch" }),
 		}),
 
-		async execute(_toolCallId, params, signal) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const result = await fetchAndExtract(params.url, signal);
 
 			if (result.error) {
@@ -567,11 +577,18 @@ export default function (pi: ExtensionAPI) {
 			const header = result.title
 				? `# ${result.title}\n\nSource: ${result.url}\n\n---\n\n`
 				: "";
+			const maxChars = maxContentChars(ctx?.getContextUsage());
+			let body = result.content;
+			if (body.length > maxChars) {
+				body =
+					body.slice(0, maxChars) +
+					`\n\n*[Truncated to fit the context window: first ${maxChars} of ${body.length} characters]*`;
+			}
 			return {
 				content: [
 					{
 						type: "text" as const,
-						text: header + result.content,
+						text: header + body,
 					},
 				],
 				details: {
